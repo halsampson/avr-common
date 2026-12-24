@@ -5,60 +5,64 @@ inline void txStop() {  // init only
     PORTB &= ~TxD; // stop bit
   else
     PORTB |= TxD; // stop bit
-  DDRB |= TxD;
 }
 
 void sendInit() {
-  uint8_t savedOSCCAL = eeprom_read_byte(SAVED_OSCCAL_ADDR);
+#if MF_CPU != 16000000
+  uint8_t savedOSCCAL = eeprom_read_byte((uint8_t*)SAVED_OSCCAL_ADDR);
   if (savedOSCCAL != 0xFF) {
     OSCCAL = savedOSCCAL;
     __builtin_avr_delay_cycles(MF_CPU / 1000);  // oscillator settle?
   }
+#endif
   txStop();
 }
 
 const int BAUD_CYCLES = ((MF_CPU + BAUD_RATE / 2)/ BAUD_RATE);
-bool punctuation;
+bool delimited;
 
 void send(char ch) {
 #ifdef RxDbit
-  if (RxDbit == TxDbit) {
-    GIMSK &= ~_BV(PCIE);  // disable Rx
-    DDRB |= TxD;
-  }
+  if (RxDbit == TxDbit) 
+    PCMSK &= ~RxDbit;
 #endif
-
-  switch (ch) {
-    case ' ' :
-    case '\r' :
-    case '\n' :
-      punctuation = true;
-  }
-
+    
+  if ((ch < '0' || ch > '9')
+   && (ch < 'A' || ch > 'Z')
+   && (ch < 'a' || ch > 'z')
+   && ch != '-')
+    delimited = true;
+    
   int16_t out = (uint16_t)ch << 2 | 0x401; // stop  data  start  prev stop
   out = out ^ (out >> 1); // calculate toggles from previous bits
   out <<= TxDbit; // align with TxD pin
   char bits = 1 + 8 + 1;  // start data stop
+  
+  DDRB |= TxD; 
   do {
     PINB = out & TxD; // toggle if (out & TxD)
     out >>= 1;
     __builtin_avr_delay_cycles(BAUD_CYCLES - 8);  // check loop time optimized
   } while (--bits);
-
+  DDRB &= ~TxD;  // just pullup -- could wire-OR share receiver
+  
 #ifdef RxDbit
-  if (RxDbit == TxDbit) {
-    DDRB &= ~TxD;  // just pullup
-  }
-#endif
+  if (RxDbit == TxDbit) 
+    PCMSK |= RxDbit;
+#endif  
+  
 }
 
 void send(const char* s) {
   if (!(PORTB & TxD)) // TODO: better test of need for OSCCAL setting
     sendInit();
-  if (!punctuation)
+  cli();
+  
+  if (!delimited)
     send(' '); // no separator: provide space
-  punctuation = false;
-  while (*s) send(*s++);
+  delimited = false;
+  while (*s) send(*s++);  
+  sei();
 }
 
 void sendHex(uint16_t i) {
@@ -73,6 +77,9 @@ void sendHex(uint16_t i) {
   send(p);
 }
 
+void sendHex(uint8_t i) {
+  sendHex((uint16_t)i);
+}
 
 void sendDigit(uint8_t digit) {
   send((char)(digit + '0'));
@@ -117,7 +124,7 @@ void sendDec(int16_t n) { // 208 bytes
 
 void sendHex(uint32_t i) {
   char buf[9];
-  send(ltoa(i, buf, 16));
+  send(ultoa(i, buf, 16));
 }
 
 void send(int32_t i) {
@@ -140,12 +147,16 @@ void send(uint32_t i) {
   send(ultoa(i, buf, 10));
 }
 
+void send(uint8_t i) {
+  sendDec(i);
+}
+
 #ifdef RxDbit
 
 // receive
 volatile char receivedCh;
 
-ISR(PCINT0_vect, ISR_NAKED) { // or ISR_NAKED for speed
+ISR(PCINT0_vect, ISR_NAKED) { // PCINT synch 2 clocks;  4 clocks push?; 2 clock int vector jump = 6 or 8 cycles?
   union {
     struct {uint8_t recvd, accum;};
     uint16_t all; // non-zero indicates char received
@@ -153,6 +164,8 @@ ISR(PCINT0_vect, ISR_NAKED) { // or ISR_NAKED for speed
   // PCINT delayed 3 cycles; 7 cycle interupt latency
 #if BAUD_CYCLES >= 12
   __builtin_avr_delay_cycles(BAUD_CYCLES * 3 / 2 -3 -7 -8); // sample middle of LSB after start bit
+#else
+  __builtin_avr_delay_cycles(2);  // ??
 #endif
 
   uint8_t bits = 8;
@@ -165,8 +178,10 @@ ISR(PCINT0_vect, ISR_NAKED) { // or ISR_NAKED for speed
   } while (--bits);
   serialIn.all >>= RxDbit;
   receivedCh = serialIn.recvd;
-  GIMSK &= ~_BV(PCIE);
+  GIMSK &= ~_BV(PCIE); // avoid another interrupt from stop bit edge
   reti(); // if ISR_NAKED
+
+  // TODO: why does LS nibble get extra 1 bits??
 }
 
 void enableRx() {
@@ -188,7 +203,7 @@ char getCh() {
 // counter accuracy 1 digit better just below 10kHz, but percent off harder to view
 
 void freqOut10kHz() {
-  DDRB |= FREQO; // PB0 = OC0A, PB1 = OC0B / OC1A, PB5 = OC1B
+  DDRB |= FREQO; // PB0 = OC0A, PB1 = OC0B / OC1A, PB4 = OC1B
 
 #if FREQO & (_BV(PB0) | _BV(PB1))
   TCCR0A = (FREQO & _BV(PB0)) << COM0A0 | (FREQO & _BV(PB1)) << COM0B0 | _BV(WGM01);  // Toggle CTC

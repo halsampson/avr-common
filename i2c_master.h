@@ -10,7 +10,7 @@
 
 void i2c_init();
 
-extern uint8_t i2c_addr; // set bofer register read/writes
+extern uint8_t i2c_addr; // write addr (<<1 ); set before register read/writes
 
 uint8_t i2c_read_reg(uint8_t reg);
 int16_t i2c_read_int(uint8_t reg);

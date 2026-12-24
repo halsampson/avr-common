@@ -4,9 +4,11 @@
 #include <avr/interrupt.h>
 #include <stdlib.h>
 
-#define BAUD_RATE 3000000
-
 #include "config.h"
+
+#ifndef BAUD_RATE
+  #define BAUD_RATE 2000000
+#endif  
 
 // PORTB pins:
 #define TxD     _BV(TxDbit)
@@ -24,13 +26,17 @@ void send(const char* s);
   #define sendc(msg) __flash const char msgLINE[] = "msg"; send(msgLINE);
 #endif
 
+extern bool delimited;
+
 void sendDec(int16_t n);
+void sendHex(uint8_t i);
 void sendHex(uint16_t i);
 void sendHex(uint32_t i);
 void send(int32_t i);
 void send(int i);
 void send(uint16_t i);
 void send(uint32_t i);
+
 
 #ifdef RxDbit
   char getCh();  // sleeps

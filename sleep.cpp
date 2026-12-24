@@ -1,36 +1,18 @@
 ﻿#include "sleep.h"
 #include <avr/interrupt.h>
 
-#if 0 // inline delayCycles for intervals below 14 cycles
-  #define DELAY_INLINE inline
-  #define CALL_RET_CYCLES 0
-#else
-  #define DELAY_INLINE
-  #define CALL_RET_CYCLES (3 + 4) // RCALL RET
-#endif
+void delayCycles(uint32_t cycles) {  // 30 minimum
+  cycles -= 6 + 3 + 4;  // LD/CALL/RET
+  #define LOOP_CYCLES 10   
+  while ((cycles -= LOOP_CYCLES) >= LOOP_CYCLES + 7 + CALL_RET_CYCLES);
+  delayCycles((int16_t) cycles);  // 7 minimum
+}
 
-// Beware: parameter passing cycles vary:
-//  MOVW (1 cycle) or LD H; LD L (2 cycles)
-
-DELAY_INLINE void delayCycles(int cycles) {         //(3 RCALL)
-  cycles -= 1 + 3 + 3  + CALL_RET_CYCLES;           // 1
-  while ((cycles -= 4) >= 0);                       // 3 min
-
-  // delay by remainder -4 -3 -2 -1 = FC FD FE FF      3..7 cycles
-  asm volatile("CPI %[d],-3" : : [d] "r" (cycles)); // 1
-  asm volatile("BRLO .+6");                         // 1 / 2
-  asm volatile("BREQ .+4");                         // 1 / 2
-  asm volatile("SBRC %[d],0" : : [d] "r" (cycles)); // 1 / 2
-  asm volatile("RJMP .+1");                         // 2
-  asm volatile("NOP");                              // 1
-}                                                   //(4 RET)
-
-// https://gcc.gnu.org/onlinedocs/gcc/extensions-to-the-c-language-family/how-to-use-inline-assembly-language-in-c-code.html
-// https://gcc.gnu.org/onlinedocs/gcc-4.3.1/gcc/Extended-Asm.html#Extended-Asm
-
-void testDelayCycles() {
+#ifdef TEST_DELAY_CYCLES
+#include "send.h"
+void testDelayCycles(int maxDelay) {
   TCCR1 = 1;
-  for (int d = 0; d < 50; ++d) {
+  for (int d = 7 + CALL_RET_CYCLES; d < maxDelay; ++d) {
     send(d);
     TCNT1 = 0;
     delayCycles(d); // LD not timed
@@ -39,12 +21,24 @@ void testDelayCycles() {
   }
 }
 
+void testDelayCycles(uint32_t maxDelay) {
+  TCCR1 = 1;
+  for (uint32_t d = 30 + CALL_RET_CYCLES; d < maxDelay; ++d) {
+    send(d);
+    TCNT1 = 0;
+    delayCycles(d); // LD not timed
+    send(TCNT1);
+    send('\n');
+  }
+}
+#endif
+
 void usleep(uint16_t us) {
   while (us--) __builtin_avr_delay_cycles(MF_CPU / 1000000 - 3);
 }
 
 void sleep16ms() {
-  MCUCR = _BV(SE);  // SleepEnable, Idle mode
+  MCUCR |= _BV(SE);  // SleepEnable
   sei();
   asm("WDR");
   WDTCR = _BV(WDIE) | _BV(WDCE) | _BV(WDIF);  // ~16 ms
@@ -72,7 +66,8 @@ ISR(WDT_vect) {
   WDT_off();
 }
 
-// could calibrate to 1% using CPUperWDT
+// WDT 128kHz accuracy is +/- 10%  typ. 6% slow at 5V?
+//   could calibrate to +/-1% using CPUperWDT()
 
 void sleep(uint16_t secs) {
   MCUCR = _BV(SE);  // SleepEnable, Idle mode
